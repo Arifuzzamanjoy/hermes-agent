@@ -39,9 +39,11 @@ class ConstraintValidator:
         # 1. Size limits
         results.append(self._check_size(artifact_text, artifact_type))
 
-        # 2. Growth limit (if baseline provided)
+        # 2. Growth limit and content retention (if baseline provided)
         if baseline_text:
             results.append(self._check_growth(artifact_text, baseline_text, artifact_type))
+            if artifact_type == "skill":
+                results.append(self._check_retention(artifact_text, baseline_text))
 
         # 3. Non-empty
         results.append(self._check_non_empty(artifact_text))
@@ -133,6 +135,33 @@ class ConstraintValidator:
                 message=f"Growth exceeded: {growth:+.1%} (max {max_growth:+.1%})",
             )
 
+    def _check_retention(self, text: str, baseline: str) -> ConstraintResult:
+        """Reject rewrites that drop headings or shrink the skill too far.
+
+        Whole-text rewriters tend to collapse a skill into a shorter summary
+        while the score still rises (context collapse, ACE arXiv 2510.04618).
+        """
+        missing = sorted(_headings(baseline) - _headings(text))
+        ratio = len(text) / max(1, len(baseline))
+        min_ratio = self.config.min_content_retention
+        if missing:
+            return ConstraintResult(
+                passed=False,
+                constraint_name="content_retention",
+                message=f"Dropped {len(missing)} heading(s): {', '.join(missing[:5])}",
+            )
+        if ratio < min_ratio:
+            return ConstraintResult(
+                passed=False,
+                constraint_name="content_retention",
+                message=f"Shrank to {ratio:.0%} of baseline (min {min_ratio:.0%})",
+            )
+        return ConstraintResult(
+            passed=True,
+            constraint_name="content_retention",
+            message=f"All headings kept, {ratio:.0%} of baseline length",
+        )
+
     def _check_non_empty(self, text: str) -> ConstraintResult:
         if text.strip():
             return ConstraintResult(
@@ -172,3 +201,19 @@ class ConstraintValidator:
                 constraint_name="skill_structure",
                 message=f"Skill missing: {', '.join(missing)}",
             )
+
+
+def _headings(text: str) -> set[str]:
+    """Markdown headings outside the YAML frontmatter, whitespace- and case-normalised."""
+    if text.lstrip().startswith("---"):
+        parts = text.lstrip().split("---", 2)
+        text = parts[2] if len(parts) == 3 else text
+    in_fence = False
+    found = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and stripped.startswith("#"):
+            found.add(" ".join(stripped.lower().split()))
+    return found

@@ -30,6 +30,7 @@ class EvolutionConfig:
     max_tool_desc_size: int = 500  # chars
     max_param_desc_size: int = 200  # chars
     max_prompt_growth: float = 0.2  # 20% max growth over baseline
+    min_content_retention: float = 0.7  # evolved skill keeps >= 70% of baseline length
 
     # Eval dataset
     eval_dataset_size: int = 20  # Total examples to generate

@@ -30,6 +30,9 @@ dev = [
 darwinian = [
     "darwinian-evolver",
 ]
+textgrad = [
+    "textgrad>=0.1.8,<0.2",
+]
 
 [project.urls]
 Homepage = "https://github.com/NousResearch/hermes-agent-self-evolution"

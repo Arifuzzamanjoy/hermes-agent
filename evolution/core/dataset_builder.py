@@ -117,6 +117,7 @@ class SyntheticDatasetBuilder:
         artifact_text: str,
         artifact_type: str = "skill",
         num_cases: Optional[int] = None,
+        seed: Optional[int] = None,
     ) -> EvalDataset:
         """Generate a full eval dataset with train/val/holdout splits."""
 
@@ -156,8 +157,8 @@ class SyntheticDatasetBuilder:
             if c.get("task_input") and c.get("expected_behavior")
         ]
 
-        # Shuffle and split
-        random.shuffle(examples)
+        # Shuffle and split (seeded, so a run's split is reproducible)
+        random.Random(seed).shuffle(examples)
         n_total = len(examples)
         n_train = max(1, int(n_total * self.config.train_ratio))
         n_val = max(1, int(n_total * self.config.val_ratio))
@@ -173,7 +174,7 @@ class GoldenDatasetLoader:
     """Load hand-curated evaluation datasets from JSONL files."""
 
     @staticmethod
-    def load(path: Path) -> EvalDataset:
+    def load(path: Path, seed: Optional[int] = None) -> EvalDataset:
         """Load a golden dataset. If no splits exist, auto-split the single file."""
         if (path / "train.jsonl").exists():
             return EvalDataset.load(path)
@@ -189,7 +190,7 @@ class GoldenDatasetLoader:
                 if line.strip():
                     examples.append(EvalExample.from_dict(json.loads(line)))
 
-        random.shuffle(examples)
+        random.Random(seed).shuffle(examples)
         n = len(examples)
         n_train = max(1, int(n * 0.5))
         n_val = max(1, int(n * 0.25))
