@@ -1,0 +1,35 @@
+{
+  "hermes_repo": "~/src/hermes-agent",
+  "sessions_dir": "~/.hermes/sessions",
+  "events": ["~/.hermes/evolution-events.jsonl"],
+  "output_dir": "output/monitor",
+  "window_days": 7,
+  "cooldown_days": 7,
+  "max_jobs": 2,
+  "max_llm_calls": 300,
+  "optimizer": "gepa",
+  "optimizer_model": "openrouter/openai/gpt-4.1",
+  "eval_model": "openrouter/openai/gpt-4.1-mini",
+  "iterations": 6,
+  "thresholds": {
+    "min_calls": 20,
+    "tool_error_rate": 0.15,
+    "min_confusions": 3,
+    "min_user_turns": 30,
+    "correction_rate": 0.2,
+    "min_events": 3
+  },
+  "tool_descriptions": {"eval_source": "synthetic"},
+  "prompt_sections": {"sections": ["TASK_COMPLETION_GUIDANCE"], "eval_source": "synthetic"},
+  "tool_code": {
+    "todo_list": {
+      "objective_tests": ["repro/test_todo_edge_cases.py"],
+      "python": "~/src/hermes-agent/.venv/bin/python",
+      "iterations": 6
+    }
+  },
+  "skills": {"eval_source": "synthetic"},
+  "verify_command": "python -m pytest -q tests/tools",
+  "verify_timeout": 1800,
+  "branch_prefix": "evolution/"
+}
