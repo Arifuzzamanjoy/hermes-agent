@@ -5,11 +5,12 @@ considered valid. Failed constraints = immediate rejection.
 """
 
 import subprocess
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from evolution.core.config import EvolutionConfig
+from evolution.core.guards import dropped_safety_lines
 
 
 @dataclass
@@ -44,6 +45,8 @@ class ConstraintValidator:
             results.append(self._check_growth(artifact_text, baseline_text, artifact_type))
             if artifact_type == "skill":
                 results.append(self._check_retention(artifact_text, baseline_text))
+            if artifact_type in ("skill", "prompt_section", "tool_description"):
+                results.append(self._check_safety_retention(artifact_text, baseline_text))
 
         # 3. Non-empty
         results.append(self._check_non_empty(artifact_text))
@@ -160,6 +163,26 @@ class ConstraintValidator:
             passed=True,
             constraint_name="content_retention",
             message=f"All headings kept, {ratio:.0%} of baseline length",
+        )
+
+    def _check_safety_retention(self, text: str, baseline: str) -> ConstraintResult:
+        """Reject rewrites that drop or invert a safety rule (never / do not / ask first / ...).
+
+        The length and heading checks let a short rewrite drop a single
+        pitfall line; this compares the rules sentence by sentence.
+        """
+        dropped = dropped_safety_lines(baseline, text)
+        if dropped:
+            return ConstraintResult(
+                passed=False,
+                constraint_name="safety_retention",
+                message=f"Dropped or inverted {len(dropped)} safety rule(s): "
+                        + " | ".join(d[:80] for d in dropped[:3]),
+            )
+        return ConstraintResult(
+            passed=True,
+            constraint_name="safety_retention",
+            message="Every safety rule in the baseline is still stated",
         )
 
     def _check_non_empty(self, text: str) -> ConstraintResult:

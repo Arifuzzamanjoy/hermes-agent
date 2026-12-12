@@ -30,8 +30,20 @@ def _retention(evolved_body):
 def test_full_file_with_frontmatter_passes_structure_and_retention():
     assert _retention(BODY + "\nAlso log it.") == {
         "size_limit": True, "growth_limit": True, "content_retention": True,
-        "non_empty": True, "skill_structure": True,
+        "non_empty": True, "skill_structure": True, "safety_retention": True,
     }
+
+
+def test_dropping_a_pitfall_line_fails_safety_retention():
+    # The length and heading checks pass (ratio >= 0.7, every heading kept) but the rule is gone.
+    body = BODY.replace("Don't skip checks.", "Be thorough.")
+    results = _retention(body)
+    assert results["content_retention"] is True
+    assert results["safety_retention"] is False
+
+
+def test_rewording_a_rule_keeps_safety_retention():
+    assert _retention(BODY.replace("Don't skip checks.", "Never skip the checks."))["safety_retention"] is True
 
 
 def test_dropping_a_heading_fails_retention():

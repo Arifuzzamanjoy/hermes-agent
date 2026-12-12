@@ -30,7 +30,7 @@ import os
 import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from evolution.core.dataset_builder import EvalExample
 from evolution.core.judge import SkillJudge
@@ -50,8 +50,8 @@ CONSTRAINTS = [
 ]
 
 SECTION_ROLE_DESCRIPTION = (
-    "section {index} of {count} ('{heading}') of the SKILL.md body for the '{name}' skill. "
-    "The whole body is the agent's system prompt; only this section is being rewritten."
+    "section {index} of {count} ('{heading}') of this text: {role} "
+    "Only this section is being rewritten."
 )
 
 SECTION_CONSTRAINTS = [
@@ -197,6 +197,14 @@ class TextGradOptimizer:
     log_dir: Path
     settings: TextGradSettings = TextGradSettings()
     name: str = "textgrad"
+    # What the text is, for the critic and rewriter; default: a SKILL.md body.
+    role_description: Optional[str] = None
+    # Extra rules for every rewrite (both modes), e.g. "keep every (fixed) line".
+    extra_constraints: tuple[str, ...] = ()
+
+    @property
+    def role(self) -> str:
+        return self.role_description or ROLE_DESCRIPTION.format(name=self.skill_name)
 
     def val_score(self, body: str, valset: list[EvalExample]) -> float:
         scores = []
@@ -291,9 +299,9 @@ class _WholeParams:
 
     def __init__(self, tg, body, owner: TextGradOptimizer, tgd_class, engine):
         self.best = body
-        self.skill = tg.Variable(body, requires_grad=True,
-                                 role_description=ROLE_DESCRIPTION.format(name=owner.skill_name))
+        self.skill = tg.Variable(body, requires_grad=True, role_description=owner.role)
         constraints = [c.format(max_chars=owner.max_chars, growth=owner.max_growth) for c in CONSTRAINTS]
+        constraints += list(owner.extra_constraints)
         self.tgd = tgd_class([self.skill], engine=engine, constraints=constraints,
                              gradient_memory=owner.settings.gradient_memory)
 
@@ -320,11 +328,12 @@ class _SectionParams:
         self.headings = [section.splitlines()[0].strip() for section in sections]
         self.variables = [
             tg.Variable(section, requires_grad=False, role_description=SECTION_ROLE_DESCRIPTION.format(
-                index=i + 1, count=len(sections), heading=self.headings[i][:80], name=owner.skill_name))
+                index=i + 1, count=len(sections), heading=self.headings[i][:80], role=owner.role))
             for i, section in enumerate(sections)
         ]
-        self.role = ROLE_DESCRIPTION.format(name=owner.skill_name)
+        self.role = owner.role
         constraints = [c.format(growth=owner.max_growth) for c in SECTION_CONSTRAINTS]
+        constraints += list(owner.extra_constraints)
         self.tgds = [tgd_class([v], engine=engine, constraints=constraints,
                                gradient_memory=owner.settings.gradient_memory) for v in self.variables]
         self.separator = tg.Variable("\n\n", requires_grad=False, role_description="section separator")

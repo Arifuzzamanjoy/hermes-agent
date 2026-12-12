@@ -24,6 +24,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from evolution.core.backends import OPTIMIZERS, RunSettings, build_text_optimizer, fresh_log_dir
 from evolution.core.config import EvolutionConfig, resolve_hermes_agent_path
 from evolution.core.constraints import ConstraintValidator
 from evolution.core.dataset_builder import EvalDataset, GoldenDatasetLoader, SyntheticDatasetBuilder
@@ -34,40 +35,6 @@ from evolution.core.optimizers.base import OptimizeResult, SkillOptimizer
 from evolution.skills.skill_module import find_skill, load_skill, reassemble_skill
 
 console = Console()
-
-OPTIMIZERS = ("gepa", "miprov2", "textgrad")
-
-
-@dataclass(frozen=True)
-class RunSettings:
-    """Everything that decides how one optimization run behaves."""
-
-    optimizer: str = "gepa"
-    iterations: int = 10
-    optimizer_model: str = "openai/gpt-4.1"
-    eval_model: str = "openai/gpt-4.1-mini"
-    judge_model: Optional[str] = None  # default: eval_model
-    max_llm_calls: Optional[int] = 300
-    batch_size: int = 3
-    seed: int = 0
-    textgrad_mode: str = "auto"
-    num_threads: int = 1
-
-    @property
-    def judge(self) -> str:
-        return self.judge_model or self.eval_model
-
-    def role_models(self) -> dict[str, str]:
-        """Which model each budget role ran on, for pricing token counts."""
-        return {
-            "forward": self.eval_model,
-            "forward+reflection": self.eval_model,
-            "reflection": self.optimizer_model,
-            "critique": self.optimizer_model,
-            "rewrite": self.optimizer_model,
-            "judge": self.judge,
-        }
-
 
 @dataclass
 class RunOutcome:
@@ -142,67 +109,27 @@ def make_gate(validator: ConstraintValidator, skill: dict) -> Callable[[str], li
     return gate
 
 
-def rewrite_token_limit(body: str, max_growth: float) -> int:
-    """Room for the rewriter to return the whole (possibly grown) body."""
-    return max(4096, int(len(body) * (1 + max_growth) / 3) + 1024)
-
-
 def build_optimizer(settings: RunSettings, config: EvolutionConfig, skill: dict, budget: LLMBudget,
                     gate: Callable[[str], list[str]], log_dir: Path) -> SkillOptimizer:
-    judge = SkillJudge(LLMClient(settings.judge, budget, role="judge"))
-    rewrite_tokens = rewrite_token_limit(skill["body"], config.max_prompt_growth)
-
-    if settings.optimizer == "textgrad":
-        from evolution.core.optimizers.textgrad_backend import TextGradOptimizer, TextGradSettings
-
-        return TextGradOptimizer(
-            skill_name=skill["name"] or skill["path"].parent.name,
-            forward=LLMClient(settings.eval_model, budget, role="forward"),
-            critic=LLMClient(settings.optimizer_model, budget, role="critique"),
-            optimizer=LLMClient(settings.optimizer_model, budget, role="rewrite", max_tokens=rewrite_tokens),
-            judge=judge,
-            gate=gate,
-            max_chars=config.max_skill_size,
-            max_growth=config.max_prompt_growth,
-            log_dir=log_dir,
-            settings=TextGradSettings(steps=settings.iterations, batch_size=settings.batch_size,
-                                      seed=settings.seed, mode=settings.textgrad_mode),
-        )
-
-    if settings.optimizer in ("gepa", "miprov2"):
-        import dspy
-
-        from evolution.core.optimizers.dspy_backend import DSPyOptimizer
-
-        # cache=False: a cached reply would cost nothing but still count against the budget,
-        # and would make seeds look less different than they are.
-        forward_lm = dspy.LM(settings.eval_model, cache=False, temperature=0.0, max_tokens=4096)
-        reflection_lm = dspy.LM(settings.optimizer_model, cache=False, temperature=1.0,
-                                max_tokens=rewrite_tokens)
-        return DSPyOptimizer(
-            name=settings.optimizer,
-            forward_lm=forward_lm,
-            reflection_lm=reflection_lm,
-            judge=judge,
-            budget=budget,
-            gate=gate,
-            iterations=settings.iterations,
-            seed=settings.seed,
-            minibatch_size=settings.batch_size,
-            num_threads=settings.num_threads,
-            log_dir=str(log_dir),
-        )
-
-    raise click.UsageError(f"unknown optimizer {settings.optimizer!r} (choose from {', '.join(OPTIMIZERS)})")
+    if settings.optimizer not in OPTIMIZERS:
+        raise click.UsageError(f"unknown optimizer {settings.optimizer!r} (choose from {', '.join(OPTIMIZERS)})")
+    return build_text_optimizer(
+        settings,
+        target_name=skill["name"] or skill["path"].parent.name,
+        body=skill["body"],
+        judge=SkillJudge(LLMClient(settings.judge, budget, role="judge")),
+        gate=gate,
+        budget=budget,
+        max_chars=config.max_skill_size,
+        max_growth=config.max_prompt_growth,
+        log_dir=log_dir,
+    )
 
 
 def run_optimizer(settings: RunSettings, config: EvolutionConfig, skill: dict, dataset: EvalDataset,
                   validator: ConstraintValidator, log_dir: Path) -> RunOutcome:
     budget = LLMBudget(max_calls=settings.max_llm_calls)
-    if log_dir.exists() and any(log_dir.iterdir()):
-        # GEPA resumes from a gepa_state.bin it finds in its log dir; a rerun into the
-        # same output directory must start fresh, not continue the old run's search.
-        log_dir = log_dir.with_name(f"{log_dir.name}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}")
+    log_dir = fresh_log_dir(log_dir)
     backend = build_optimizer(settings, config, skill, budget, make_gate(validator, skill), log_dir)
     start = time.time()
     result = backend.optimize(skill["body"], dataset.train, dataset.val)
