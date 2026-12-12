@@ -12,12 +12,20 @@ best value. That is the validation-revert loop from TextGrad's prompt
 optimization recipe, and it is what stops monolithic rewrites from shrinking
 the skill while the score drifts up (context collapse, ACE, arXiv 2510.04618).
 
+Long skills can be optimized one ``##`` section at a time (``mode="sections"``):
+each section is its own ``tg.Variable``, the agent's system prompt is their
+sum, and each step rewrites one section in turn. The rewriter then only has
+to reproduce one section, which keeps its output short (no truncated or
+collapsed rewrites of a 15 KB file) and keeps the rest of the skill verbatim.
+
 ``textgrad`` writes a JSONL log of every prompt to ``$TEXTGRAD_LOG_DIR``
 (default ``./logs/``) the moment it is imported, so it is imported only inside
 ``TextGradOptimizer.optimize``, after the log directory has been pointed into
 the run's output folder.
 """
 
+import functools
+import operator
 import os
 import random
 from dataclasses import dataclass
@@ -41,6 +49,21 @@ CONSTRAINTS = [
     "Return only the markdown body: no YAML frontmatter and no '---' fences.",
 ]
 
+SECTION_ROLE_DESCRIPTION = (
+    "section {index} of {count} ('{heading}') of the SKILL.md body for the '{name}' skill. "
+    "The whole body is the agent's system prompt; only this section is being rewritten."
+)
+
+SECTION_CONSTRAINTS = [
+    "Rewrite only this section. Keep it at most {growth:.0%} longer than it is now.",
+    "Keep this section's heading line exactly as it is, and keep every safety warning, pitfall or incident lesson in it.",
+    "Change what the feedback shows is missing or wrong in this section; do not drop or summarise content the feedback does not mention.",
+    "Return only this section's markdown: no other sections, no YAML frontmatter and no '---' fences.",
+]
+
+# A body longer than this is optimized section by section in "auto" mode.
+SECTION_MODE_THRESHOLD_CHARS = 8_000
+
 LOSS_INSTRUCTION = """You evaluate an AI agent's response to a task against this rubric:
 
 <RUBRIC>
@@ -58,6 +81,42 @@ class TextGradSettings:
     batch_size: int = 3
     seed: int = 0
     gradient_memory: int = 0  # TGD's past-feedback window; 0 disables it
+    mode: str = "whole"  # "whole", "sections", or "auto" (sections above SECTION_MODE_THRESHOLD_CHARS)
+
+
+def split_sections(body: str) -> list[str]:
+    """Split a markdown body at ``## `` headings outside code fences.
+
+    Text before the first ``##`` heading (title, intro) is its own section.
+    ``"\n\n".join(split_sections(body))`` equals ``body`` up to blank lines
+    around the headings.
+    """
+    sections, current, in_fence = [], [], False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+        if not in_fence and line.startswith("## ") and any(part.strip() for part in current):
+            sections.append("\n".join(current).strip())
+            current = []
+        current.append(line)
+    if any(part.strip() for part in current):
+        sections.append("\n".join(current).strip())
+    return sections
+
+
+def join_sections(sections: list[str]) -> str:
+    return "\n\n".join(section.strip() for section in sections)
+
+
+def resolve_mode(mode: str, body: str) -> str:
+    if mode not in ("whole", "sections", "auto"):
+        raise ValueError(f"unknown TextGrad mode {mode!r}")
+    if mode == "auto":
+        mode = "sections" if len(body) > SECTION_MODE_THRESHOLD_CHARS else "whole"
+    if mode == "sections" and len(split_sections(body)) < 2:
+        return "whole"
+    return mode
 
 
 def _load_textgrad(log_dir: Path):
@@ -137,6 +196,7 @@ class TextGradOptimizer:
     max_growth: float
     log_dir: Path
     settings: TextGradSettings = TextGradSettings()
+    name: str = "textgrad"
 
     def val_score(self, body: str, valset: list[EvalExample]) -> float:
         scores = []
@@ -154,16 +214,14 @@ class TextGradOptimizer:
         forward_engine = _make_engine(tg, self.forward)
         critic_engine = _make_engine(tg, self.critic)
         optimizer_engine = _make_engine(tg, self.optimizer)
-
-        skill = tg.Variable(body, requires_grad=True,
-                            role_description=ROLE_DESCRIPTION.format(name=self.skill_name))
-        agent = tg.BlackboxLLM(engine=forward_engine, system_prompt=skill)
-        constraints = [c.format(max_chars=self.max_chars, growth=self.max_growth) for c in CONSTRAINTS]
-        tgd = _make_full_text_tgd(tg)([skill], engine=optimizer_engine, constraints=constraints,
-                                      gradient_memory=self.settings.gradient_memory)
+        tgd_class = _make_full_text_tgd(tg)
+        mode = resolve_mode(self.settings.mode, body)
+        params = (_SectionParams(tg, body, self, tgd_class, optimizer_engine) if mode == "sections"
+                  else _WholeParams(tg, body, self, tgd_class, optimizer_engine))
         rng = random.Random(self.settings.seed)
 
         result = OptimizeResult(evolved_body=body, baseline_val_score=0.0, best_val_score=0.0)
+        result.stopped_reason = "steps_completed"
         try:
             result.baseline_val_score = result.best_val_score = self.val_score(body, valset)
         except BudgetExhausted:
@@ -171,27 +229,33 @@ class TextGradOptimizer:
             result.budget = self.forward.budget.summary()
             return result
 
+        best_candidate = params.value()  # normalised form of the current best body
         for step in range(1, self.settings.steps + 1):
             try:
-                record = self._step(tg, step, agent, skill, tgd, critic_engine, rng,
-                                    trainset, valset, result)
+                record = self._step(tg, step, params, forward_engine, critic_engine, rng,
+                                    trainset, valset, best_candidate, result)
             except BudgetExhausted:
                 result.stopped_reason = "budget_exhausted"
+                params.revert()
                 break
             result.history.append(record)
             if record.accepted:
-                result.evolved_body = skill.value
+                best_candidate = params.value()
+                result.evolved_body = best_candidate
                 result.best_val_score = record.val_score
+                params.accept()
             else:
-                skill.set_value(result.evolved_body)
+                params.revert()
 
-        skill.set_value(result.evolved_body)
         result.budget = self.forward.budget.summary()
+        result.mode = mode
         return result
 
-    def _step(self, tg, step, agent, skill, tgd, critic_engine, rng,
-              trainset, valset, result: OptimizeResult) -> StepRecord:
+    def _step(self, tg, step, params, forward_engine, critic_engine, rng,
+              trainset, valset, best_candidate: str, result: OptimizeResult) -> StepRecord:
         batch = rng.sample(trainset, k=min(self.settings.batch_size, len(trainset)))
+        system_prompt, tgd, label = params.prepare(step)
+        agent = tg.BlackboxLLM(engine=forward_engine, system_prompt=system_prompt)
         tgd.zero_grad()
         losses = []
         for ex in batch:
@@ -207,16 +271,83 @@ class TextGradOptimizer:
         except IndexError as e:
             if "could not be indexed" not in str(e):
                 raise
-            return StepRecord(step, False, "optimizer reply had no <IMPROVED_VARIABLE> tags")
+            return StepRecord(step, False, label + "optimizer reply had no <IMPROVED_VARIABLE> tags")
 
-        candidate = skill.value
-        if candidate.strip() == result.evolved_body.strip():
-            return StepRecord(step, False, "no change", candidate_chars=len(candidate))
+        candidate = params.value()
+        if candidate.strip() == best_candidate.strip():
+            return StepRecord(step, False, label + "no change", candidate_chars=len(candidate))
         failures = self.gate(candidate)
         if failures:
-            return StepRecord(step, False, "gate failed: " + "; ".join(failures),
+            return StepRecord(step, False, label + "gate failed: " + "; ".join(failures),
                               candidate_chars=len(candidate))
         score = self.val_score(candidate, valset)
         if score > result.best_val_score:
-            return StepRecord(step, True, "improved val score", score, len(candidate))
-        return StepRecord(step, False, "val score did not improve", score, len(candidate))
+            return StepRecord(step, True, label + "improved val score", score, len(candidate))
+        return StepRecord(step, False, label + "val score did not improve", score, len(candidate))
+
+
+class _WholeParams:
+    """The whole body as one trainable variable."""
+
+    def __init__(self, tg, body, owner: TextGradOptimizer, tgd_class, engine):
+        self.best = body
+        self.skill = tg.Variable(body, requires_grad=True,
+                                 role_description=ROLE_DESCRIPTION.format(name=owner.skill_name))
+        constraints = [c.format(max_chars=owner.max_chars, growth=owner.max_growth) for c in CONSTRAINTS]
+        self.tgd = tgd_class([self.skill], engine=engine, constraints=constraints,
+                             gradient_memory=owner.settings.gradient_memory)
+
+    def prepare(self, step):
+        return self.skill, self.tgd, ""
+
+    def value(self) -> str:
+        return self.skill.value
+
+    def accept(self):
+        self.best = self.skill.value
+
+    def revert(self):
+        self.skill.set_value(self.best)
+
+
+class _SectionParams:
+    """One trainable variable per ``##`` section; each step rewrites the next section."""
+
+    def __init__(self, tg, body, owner: TextGradOptimizer, tgd_class, engine):
+        self.tg = tg
+        sections = split_sections(body)
+        self.best = list(sections)
+        self.headings = [section.splitlines()[0].strip() for section in sections]
+        self.variables = [
+            tg.Variable(section, requires_grad=False, role_description=SECTION_ROLE_DESCRIPTION.format(
+                index=i + 1, count=len(sections), heading=self.headings[i][:80], name=owner.skill_name))
+            for i, section in enumerate(sections)
+        ]
+        self.role = ROLE_DESCRIPTION.format(name=owner.skill_name)
+        constraints = [c.format(growth=owner.max_growth) for c in SECTION_CONSTRAINTS]
+        self.tgds = [tgd_class([v], engine=engine, constraints=constraints,
+                               gradient_memory=owner.settings.gradient_memory) for v in self.variables]
+        self.separator = tg.Variable("\n\n", requires_grad=False, role_description="section separator")
+
+    def prepare(self, step):
+        index = (step - 1) % len(self.variables)
+        for i, variable in enumerate(self.variables):
+            variable.requires_grad = i == index
+        parts = []
+        for i, variable in enumerate(self.variables):
+            if i:
+                parts.append(self.separator)
+            parts.append(variable)
+        system_prompt = functools.reduce(operator.add, parts)
+        system_prompt.set_role_description(self.role)
+        return system_prompt, self.tgds[index], f"section '{self.headings[index][:60]}': "
+
+    def value(self) -> str:
+        return join_sections([v.value for v in self.variables])
+
+    def accept(self):
+        self.best = [v.value for v in self.variables]
+
+    def revert(self):
+        for variable, text in zip(self.variables, self.best, strict=True):
+            variable.set_value(text)

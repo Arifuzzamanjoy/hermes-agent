@@ -123,3 +123,61 @@ def test_rewriter_is_shown_the_whole_skill_not_a_truncated_span(tmp_path):
 
     variable_span = optimizer.model.rewrite_prompts[0].split("<VARIABLE>")[1].split("</VARIABLE>")[0]
     assert variable_span.strip() == long_body
+
+
+# --- Section-by-section mode ---------------------------------------------------
+
+from evolution.core.optimizers.textgrad_backend import (  # noqa: E402
+    SECTION_MODE_THRESHOLD_CHARS, join_sections, resolve_mode, split_sections,
+)
+
+PROCEDURE = "## Procedure\n1. Read the request.\n2. Answer it."
+IMPROVED_PROCEDURE = PROCEDURE.replace("2. Answer it.", "2. Answer; Cite the file.")
+
+
+def test_split_sections_keeps_preamble_and_ignores_headings_in_code_fences():
+    body = "# T\nintro\n\n## A\na\n```\n## not a heading\n```\n\n## B\nb"
+    assert split_sections(body) == ["# T\nintro", "## A\na\n```\n## not a heading\n```", "## B\nb"]
+    assert join_sections(split_sections(BASELINE)) == BASELINE
+
+
+def test_auto_mode_switches_to_sections_only_for_long_bodies():
+    assert resolve_mode("auto", BASELINE) == "whole"
+    long_body = BASELINE + "\n\n## Notes\n" + "x" * SECTION_MODE_THRESHOLD_CHARS
+    assert resolve_mode("auto", long_body) == "sections"
+    assert resolve_mode("sections", "# One section only") == "whole"
+    with pytest.raises(ValueError):
+        resolve_mode("paragraphs", BASELINE)
+
+
+def _section_optimizer(tmp_path, rewrites, steps):
+    optimizer = _optimizer(tmp_path, rewrites, steps=steps)
+    optimizer.settings = TextGradSettings(steps=steps, batch_size=2, mode="sections")
+    return optimizer
+
+
+def test_sections_mode_rewrites_one_section_per_step_and_keeps_the_rest(tmp_path):
+    # Step 1 targets the preamble (returned unchanged), step 2 the Procedure section.
+    optimizer = _section_optimizer(tmp_path, ["# Demo", IMPROVED_PROCEDURE], steps=2)
+    result = optimizer.optimize(BASELINE, TRAIN, VAL)
+
+    assert result.mode == "sections"
+    assert "no change" in result.history[0].reason and not result.history[0].accepted
+    assert result.history[1].accepted and "Procedure" in result.history[1].reason
+    assert result.evolved_body == IMPROVED
+    assert result.best_val_score > result.baseline_val_score
+
+    # The rewriter saw only the section it was rewriting.
+    span = optimizer.model.rewrite_prompts[1].split("<VARIABLE>")[1].split("</VARIABLE>")[0]
+    assert span.strip() == PROCEDURE
+    assert "## Pitfalls" not in span
+
+
+def test_sections_mode_reverts_a_section_that_fails_the_gate(tmp_path):
+    # Dropping the Procedure heading fails the whole-file gate.
+    optimizer = _section_optimizer(tmp_path, ["# Demo", "Answer; Cite the file."], steps=2)
+    result = optimizer.optimize(BASELINE, TRAIN, VAL)
+
+    assert result.evolved_body == BASELINE
+    assert "gate failed" in result.history[1].reason
+    assert not any(h.accepted for h in result.history)
