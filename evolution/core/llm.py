@@ -7,6 +7,7 @@ dependency), which means model strings, ``OPENAI_API_BASE`` and provider
 keys behave exactly as they do for ``dspy.LM`` in the GEPA path.
 """
 
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -27,6 +28,8 @@ class LLMBudget:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     calls_by_role: dict = field(default_factory=dict)
+    tokens_by_role: dict = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @property
     def remaining(self) -> Optional[int]:
@@ -35,14 +38,20 @@ class LLMBudget:
         return max(0, self.max_calls - self.calls)
 
     def reserve(self, role: str) -> None:
-        if self.max_calls is not None and self.calls >= self.max_calls:
-            raise BudgetExhausted(f"LLM-call budget of {self.max_calls} spent")
-        self.calls += 1
-        self.calls_by_role[role] = self.calls_by_role.get(role, 0) + 1
+        with self._lock:  # DSPy evaluates in threads
+            if self.max_calls is not None and self.calls >= self.max_calls:
+                raise BudgetExhausted(f"LLM-call budget of {self.max_calls} spent")
+            self.calls += 1
+            self.calls_by_role[role] = self.calls_by_role.get(role, 0) + 1
 
-    def record_usage(self, prompt_tokens: int, completion_tokens: int) -> None:
-        self.prompt_tokens += prompt_tokens
-        self.completion_tokens += completion_tokens
+    def record_usage(self, prompt_tokens: int, completion_tokens: int, role: Optional[str] = None) -> None:
+        with self._lock:
+            self.prompt_tokens += prompt_tokens
+            self.completion_tokens += completion_tokens
+            if role is not None:
+                by_role = self.tokens_by_role.setdefault(role, {"prompt_tokens": 0, "completion_tokens": 0})
+                by_role["prompt_tokens"] += prompt_tokens
+                by_role["completion_tokens"] += completion_tokens
 
     def summary(self) -> dict:
         return {
@@ -51,6 +60,7 @@ class LLMBudget:
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "calls_by_role": dict(self.calls_by_role),
+            "tokens_by_role": {k: dict(v) for k, v in self.tokens_by_role.items()},
         }
 
 
@@ -105,5 +115,46 @@ class LLMClient:
             temperature=self.temperature,
             max_tokens=max_tokens or self.max_tokens,
         )
-        self.budget.record_usage(*_usage_tokens(response))
+        self.budget.record_usage(*_usage_tokens(response), role=self.role)
         return _message_text(response)
+
+
+def budgeted_dspy_lm(lm, budget: LLMBudget, role: str):
+    """Make a DSPy LM instance draw every call from ``budget``.
+
+    DSPy's own optimizers (GEPA, MIPROv2) call the LM directly, so the budget
+    is enforced by reserving a call before each request. The instance's class
+    is swapped for a subclass, which keeps it a real DSPy LM (adapters,
+    ``dspy.context`` and deepcopies keep working). Tokens are collected with
+    ``dspy.track_usage()`` and added with ``record_dspy_usage``.
+
+    Build the LM with ``cache=False``: a cache hit costs nothing and returns
+    the same text, which undercounts a run and makes repeats identical.
+    """
+    base = type(lm)
+
+    class _BudgetedLM(base):
+        def __call__(self, *args, **kwargs):
+            budget.reserve(role)
+            return super().__call__(*args, **kwargs)
+
+        async def acall(self, *args, **kwargs):
+            budget.reserve(role)
+            return await super().acall(*args, **kwargs)
+
+    _BudgetedLM.__name__ = _BudgetedLM.__qualname__ = f"Budgeted{base.__name__}"
+    lm.__class__ = _BudgetedLM
+    return lm
+
+
+def record_dspy_usage(totals_by_model: dict, budget: LLMBudget, role_by_model: dict) -> None:
+    """Add ``dspy.track_usage()`` totals to ``budget``, attributed to roles by model.
+
+    DSPy reports usage per model string, so two roles on the same model are
+    recorded under one combined role (``"forward+reflection"``); the cost is
+    the same either way.
+    """
+    for model, usage in (totals_by_model or {}).items():
+        usage = usage or {}
+        budget.record_usage(int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
+                            role=role_by_model.get(model, model))

@@ -15,7 +15,7 @@ authors = [
 keywords = ["llm", "optimization", "evolution", "dspy", "gepa", "hermes", "agent"]
 
 dependencies = [
-    "dspy>=3.0.0",
+    "dspy>=3.5.0",
     "openai>=1.0.0",
     "pyyaml>=6.0",
     "click>=8.0",
@@ -32,6 +32,9 @@ darwinian = [
 ]
 textgrad = [
     "textgrad>=0.1.8,<0.2",
+]
+miprov2 = [
+    "optuna>=3.0",
 ]
 
 [project.urls]
