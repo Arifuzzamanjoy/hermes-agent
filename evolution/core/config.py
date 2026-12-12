@@ -33,7 +33,7 @@ class EvolutionConfig:
     min_content_retention: float = 0.7  # evolved skill keeps >= 70% of baseline length
 
     # Eval dataset
-    eval_dataset_size: int = 20  # Total examples to generate
+    eval_dataset_size: int = 40  # Total examples to generate (20 train / 10 val / 10 holdout)
     train_ratio: float = 0.5
     val_ratio: float = 0.25
     holdout_ratio: float = 0.25
