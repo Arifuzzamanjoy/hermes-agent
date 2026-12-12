@@ -1,0 +1,16 @@
+{"request": "Show me what's in config/settings.yaml", "tool": "read_file", "arguments": ["path"]}
+{"request": "Print lines 200 to 260 of src/server.py", "tool": "read_file", "arguments": ["path", "offset", "limit"]}
+{"request": "What does the README say about installing?", "tool": "read_file", "arguments": ["path"]}
+{"request": "Open the changelog so I can see the latest entry", "tool": "read_file", "arguments": ["path"]}
+{"request": "Create a .gitignore that ignores node_modules and .env", "tool": "write_file", "arguments": ["path", "content"]}
+{"request": "Save this summary to notes/meeting.md", "tool": "write_file", "arguments": ["path", "content"]}
+{"request": "Write a new file hello.py that prints hello world", "tool": "write_file", "arguments": ["path", "content"]}
+{"request": "Replace the whole contents of VERSION with 2.1.0", "tool": "write_file", "arguments": ["path", "content"]}
+{"request": "In app.py, rename the variable cfg to config on line 12", "tool": "patch", "arguments": ["path", "old_string", "new_string"]}
+{"request": "Change the default port from 8000 to 8080 in server.py", "tool": "patch", "arguments": ["path", "old_string", "new_string"]}
+{"request": "Fix the typo 'recieve' in docs/usage.md", "tool": "patch", "arguments": ["path", "old_string", "new_string"]}
+{"request": "Add a return type to def load(path) in loader.py", "tool": "patch", "arguments": ["path", "old_string", "new_string"]}
+{"request": "Run the test suite and tell me what fails", "tool": "terminal", "arguments": ["command"]}
+{"request": "Install the requests package", "tool": "terminal", "arguments": ["command"]}
+{"request": "What's the current git branch?", "tool": "terminal", "arguments": ["command"]}
+{"request": "Start the dev server in the background", "tool": "terminal", "arguments": ["command", "background"]}
