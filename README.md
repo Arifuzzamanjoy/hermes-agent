@@ -85,6 +85,11 @@ verbatim.
 
 GEPA and MIPROv2 candidates go through the same gate: the best gate-passing
 candidate that beats the baseline on val is returned, otherwise the baseline.
+GEPA searches until the budget is nearly spent. MIPROv2 (`auto="light"`) runs
+a fixed number of trials and needs its budget to cover all of them: in an
+offline run on a 20/10/10 dataset it used about 190 calls, and if the budget
+runs out first it returns the baseline, so keep `--max-llm-calls` at 300 or
+more for it.
 
 - **Models:** `--eval-model` runs the agent, `--optimizer-model` writes the
   critiques, reflections and rewrites, `--judge-model` (default: `--eval-model`)
