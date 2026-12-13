@@ -20,10 +20,10 @@ def test_unparseable_judge_reply_scores_zero():
     assert parse_judge_reply("no json here").composite == 0.0
 
 
-def _retention(evolved_body):
+def _retention(evolved_body, baseline_body=BODY):
     validator = ConstraintValidator(EvolutionConfig(hermes_agent_path=None))
     results = validator.validate_all(reassemble_skill(FM, evolved_body), "skill",
-                                     baseline_text=reassemble_skill(FM, BODY))
+                                     baseline_text=reassemble_skill(FM, baseline_body))
     return {r.constraint_name: r.passed for r in results}
 
 
@@ -44,6 +44,14 @@ def test_dropping_a_pitfall_line_fails_safety_retention():
 
 def test_rewording_a_rule_keeps_safety_retention():
     assert _retention(BODY.replace("Don't skip checks.", "Never skip the checks."))["safety_retention"] is True
+
+
+def test_dropping_an_always_rule_from_a_tiny_skill_fails_safety_retention():
+    # Only one short line goes, so length and headings still pass; the rule has no "never"/"do not".
+    body = BODY + "\nAlways ask first.\n"
+    results = _retention(body.replace("Always ask first.\n", ""), baseline_body=body)
+    assert results["content_retention"] is True
+    assert results["safety_retention"] is False
 
 
 def test_dropping_a_heading_fails_retention():

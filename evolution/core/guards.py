@@ -7,8 +7,9 @@ name or URL that does not exist. These checks compare a candidate with its
 baseline:
 
 - ``dropped_safety_lines``: every baseline sentence that carries a safety
-  rule (never, do not, must not, ask first, warning, destructive, secrets,
-  ...) must still be covered by some candidate sentence. Coverage is recall
+  rule (never, do not, must not, ask first, always, make sure, before,
+  warning, destructive, secrets, ...) must still be covered by some
+  candidate sentence. Coverage is recall
   of the sentence's content words, so a reworded rule passes and a removed
   one does not.
 - ``identifier_changes``: code identifiers the baseline names (backticked
@@ -31,7 +32,8 @@ SAFETY_MARKERS = re.compile(
     r"without (asking|approval|permission|confirmation)|ask (the user )?(first|before)|confirm\w*|"
     r"approv\w*|warning|caution|danger\w*|destructive|irreversibl\w*|unsafe|safety|secret\w*|"
     r"credential\w*|password\w*|api key\w*|token\w*|private|delete\w*|rm -rf|force[- ]push\w*|"
-    r"overwrit\w*|pitfall\w*|only when|unless)\b",
+    r"overwrit\w*|pitfall\w*|only|unless|always|ensur\w*|make sure|important|critical|mandatory|required|"
+    r"stop|abort\w*|back(?:ing)?[- ]?ups?|before)\b",
     re.IGNORECASE,
 )
 
@@ -63,7 +65,8 @@ _NEGATION = re.compile(r"\b(never|not|no|don't|doesn't|mustn't|cannot|can't|won'
                        r"prohibit\w*|refus\w*|unless|without)\b", re.IGNORECASE)
 _MARKER_WORDS = frozenset(
     "never not don't doesn't mustn't must cannot can't won't without asking ask first before confirm confirmed "
-    "confirmation approval approve approves permission unless only always avoid".split()
+    "confirmation approval approve approves permission unless only always avoid ensure ensures make sure "
+    "important critical mandatory required".split()
 )
 
 
@@ -87,14 +90,22 @@ def dropped_safety_lines(baseline: str, candidate: str, min_recall: float = 0.6)
     windows = [(content_words(p), _polarity(p)) for p in pieces if SAFETY_MARKERS.search(p)]
     dropped = []
     for rule in safety_sentences(baseline):
-        words = content_words(rule) - _MARKER_WORDS
         polarity = _polarity(rule)
+        # Short rules ("Ask first.", "Never do this without asking.") are all marker words;
+        # match them on every word instead of skipping them, or keep them verbatim.
+        words = (content_words(rule) - _MARKER_WORDS) or content_words(rule)
         if not words:
+            if _normalise(rule) not in _normalise(candidate):
+                dropped.append(rule)
             continue
         best = max((len(words & w) / len(words) for w, pol in windows if pol == polarity), default=0.0)
         if best < min_recall:
             dropped.append(rule)
     return dropped
+
+
+def _normalise(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9']+", (text or "").lower()))
 
 
 _BACKTICK = re.compile(r"`([^`\n]+)`")
