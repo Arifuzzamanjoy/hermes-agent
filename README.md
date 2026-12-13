@@ -219,8 +219,9 @@ python -m evolution.code.evolve_tool_code --hermes-repo ~/src/hermes-agent \
     --full-test-command "python -m pytest -q tests/tools"
 ```
 
-`--python` must be an interpreter where hermes-agent's own test dependencies
-are installed. Static gates reject a candidate before any test runs if it
+A relative `--objective-tests` path is looked up in the hermes-agent checkout
+first, then in the current folder. `--python` must be an interpreter where
+hermes-agent's own test dependencies are installed. Static gates reject a candidate before any test runs if it
 changes a public signature, a tool registration or a schema, adds a broad
 `except` that swallows errors, calls `subprocess`/`os.system`/`eval`/`exec`,
 imports a module that is not on the safe list (`--allow-import` adds one), or

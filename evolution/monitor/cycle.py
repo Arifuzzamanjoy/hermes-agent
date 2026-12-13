@@ -75,12 +75,25 @@ class MonitorConfig:
         cfg.events = [str((base / Path(e).expanduser()).resolve()) for e in cfg.events]
         if not Path(cfg.output_dir).expanduser().is_absolute():
             cfg.output_dir = str(base / cfg.output_dir)
-        for tool, spec in cfg.tool_code.items():  # relative paths in the config are relative to it
-            spec["objective_tests"] = [str((base / p).resolve()) for p in spec.get("objective_tests", [])]
+        for tool, spec in cfg.tool_code.items():
+            spec["objective_tests"] = [_objective_test_path(p, base, Path(cfg.hermes_repo))
+                                       for p in spec.get("objective_tests", [])]
         for section in (cfg.tool_descriptions, cfg.prompt_sections, cfg.skills):
             if section.get("dataset_path"):
                 section["dataset_path"] = str((base / section["dataset_path"]).resolve())
         return cfg
+
+
+def _objective_test_path(raw: str, config_dir: Path, hermes_repo: Path) -> str:
+    """Absolute path of an objective test named in the config: relative to the config file if it
+    exists there, else to the hermes-agent checkout (jobs run in a clone that lacks untracked files)."""
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return str(path)
+    for base in (config_dir, hermes_repo):
+        if (base / path).is_file():
+            return str((base / path).resolve())
+    return str((config_dir / path).resolve())  # missing: the job reports it
 
 
 @dataclass

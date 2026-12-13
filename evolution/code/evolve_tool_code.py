@@ -71,6 +71,22 @@ def locate(repo: Path, tool: Optional[str], file: Optional[str]) -> str:
     return tools[0].file
 
 
+def resolve_objective_tests(repo: Path, paths: list[str], cwd: Optional[Path] = None) -> list[Path]:
+    """Find each objective test: an absolute path as given, a relative one in the
+    hermes-agent checkout first and then in the current folder."""
+    cwd = Path.cwd() if cwd is None else Path(cwd)
+    resolved = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        tried = [path] if path.is_absolute() else [Path(repo) / path, cwd / path]
+        found = next((t for t in tried if t.is_file()), None)
+        if found is None:
+            raise click.UsageError(f"objective test {raw} does not exist (looked in: "
+                                   + ", ".join(str(t) for t in tried) + ")")
+        resolved.append(found.resolve())
+    return resolved
+
+
 def evolve(
     tool: Optional[str] = None,
     file: Optional[str] = None,
@@ -100,13 +116,11 @@ def evolve(
         console.print("[red]✗ No tests import this module. Phase 4 only changes code whose own tests can catch a "
                       "regression; pass --tests to name them.[/red]")
         sys.exit(1)
-    for path in objective_tests or []:
-        if not Path(path).is_file():
-            raise click.UsageError(f"objective test {path} does not exist")
+    objective_paths = resolve_objective_tests(repo, objective_tests or [])
 
     gate = StaticGate(baseline, max_growth=settings.max_growth, allowed_imports=allow_imports)
     try:
-        evaluator = CodeEvaluator(repo, rel, guard, gate, objective_tests=[Path(p) for p in objective_tests or []],
+        evaluator = CodeEvaluator(repo, rel, guard, gate, objective_tests=objective_paths,
                                   score_command=score_command, timeout=settings.test_timeout,
                                   python=settings.python)
     except ValueError as e:
@@ -223,7 +237,9 @@ def evolve(
 @click.option("--tests", "tests", multiple=True, help="Guard test paths (default: tests that import the module)")
 @click.option("--every-importing-test", is_flag=True,
               help="Guard with every test that imports the module, not only test_<module>*.py")
-@click.option("--objective-tests", multiple=True, help="Test files that should pass after the change (repeatable)")
+@click.option("--objective-tests", multiple=True,
+              help="Test files that should pass after the change (repeatable); relative paths are looked up "
+                   "in the hermes-agent checkout, then in the current folder")
 @click.option("--score-command", default=None, help="Command whose last output line is a score; higher is better")
 @click.option("--engine", default="builtin", type=click.Choice(sorted(ENGINES)))
 @click.option("--iterations", default=6, type=int)

@@ -25,6 +25,21 @@ def test_config_paths_are_relative_to_the_config_file(tmp_path):
     assert cfg.tool_descriptions["dataset_path"] == str((tmp_path / "conf" / "d.jsonl").resolve())
 
 
+def test_objective_tests_fall_back_to_the_hermes_repo(tmp_path):
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "repo" / "repro").mkdir(parents=True)
+    (tmp_path / "repo" / "repro" / "test_edge.py").write_text("def test_x(): pass\n")
+    (tmp_path / "conf" / "local").mkdir()
+    (tmp_path / "conf" / "local" / "test_here.py").write_text("def test_y(): pass\n")
+    path = tmp_path / "conf" / "c.json"
+    path.write_text(json.dumps({"hermes_repo": "../repo", "tool_code": {"x": {"objective_tests": [
+        "repro/test_edge.py", "local/test_here.py"]}}}))
+    cfg = MonitorConfig.load(path)
+    assert cfg.tool_code["x"]["objective_tests"] == [
+        str((tmp_path / "repo" / "repro" / "test_edge.py").resolve()),
+        str((tmp_path / "conf" / "local" / "test_here.py").resolve())]
+
+
 def test_state_round_trip(tmp_path):
     path = tmp_path / "s" / "state.json"
     assert load_state(path) == {"last_cycle": None, "history": {}}
