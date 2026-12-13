@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from evolution.core.llm import LLMBudget, LLMClient
+from evolution.core.llm import LLMBudget, LLMClient, cap_output_tokens
 from evolution.core.optimizers.base import SkillOptimizer
 
 OPTIMIZERS = ("gepa", "miprov2", "textgrad")
@@ -101,8 +101,10 @@ def build_text_optimizer(settings: RunSettings, *, target_name: str, body: str, 
 
     # cache=False: a cached reply would cost nothing but still count against the budget,
     # and would make seeds look less different than they are.
-    forward_lm = dspy.LM(settings.eval_model, cache=False, temperature=0.0, max_tokens=4096)
-    reflection_lm = dspy.LM(settings.optimizer_model, cache=False, temperature=1.0, max_tokens=rewrite_tokens)
+    forward_lm = dspy.LM(settings.eval_model, cache=False, temperature=0.0,
+                         max_tokens=cap_output_tokens(settings.eval_model, 4096))
+    reflection_lm = dspy.LM(settings.optimizer_model, cache=False, temperature=1.0,
+                            max_tokens=cap_output_tokens(settings.optimizer_model, rewrite_tokens))
     return DSPyOptimizer(
         name=settings.optimizer,
         forward_lm=forward_lm,

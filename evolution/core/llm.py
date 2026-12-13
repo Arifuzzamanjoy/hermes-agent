@@ -7,9 +7,57 @@ dependency), which means model strings, ``OPENAI_API_BASE`` and provider
 keys behave exactly as they do for ``dspy.LM`` in the GEPA path.
 """
 
+import os
 import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+
+# Largest completion some models accept; a request above it is rejected outright,
+# not truncated. Matched as a case-insensitive substring of the model string.
+KNOWN_OUTPUT_LIMITS: tuple[tuple[str, int], ...] = (
+    ("command-a", 8192),
+    ("command-r", 4000),
+)
+OUTPUT_LIMIT_ENV = "EVOLUTION_MAX_OUTPUT_TOKENS"
+
+
+def _env_output_limits() -> list[tuple[str, int]]:
+    """``EVOLUTION_MAX_OUTPUT_TOKENS``: one number for every model, or
+    ``pattern=N`` pairs separated by commas (``cohere=8192,aion=16000``)."""
+    raw = os.getenv(OUTPUT_LIMIT_ENV, "").strip()
+    if not raw:
+        return []
+    if raw.isdigit():
+        return [("", int(raw))]
+    limits = []
+    for part in raw.split(","):
+        pattern, sep, value = part.partition("=")
+        if not sep or not value.strip().isdigit() or not pattern.strip():
+            raise ValueError(f"{OUTPUT_LIMIT_ENV}: expected a number or pattern=N pairs, got {part.strip()!r}")
+        limits.append((pattern.strip().lower(), int(value)))
+    return limits
+
+
+def max_output_tokens(model: str) -> Optional[int]:
+    """The completion-token ceiling for ``model``, or None when none is known.
+
+    Patterns from ``EVOLUTION_MAX_OUTPUT_TOKENS`` take precedence over the
+    built-in table; when several patterns match, the smallest limit wins.
+    """
+    name = (model or "").lower()
+    for table in (_env_output_limits(), KNOWN_OUTPUT_LIMITS):
+        hits = [limit for pattern, limit in table if pattern in name]
+        if hits:
+            return min(hits)
+    return None
+
+
+def cap_output_tokens(model: str, requested: Optional[int]) -> Optional[int]:
+    """``requested`` lowered to the model's ceiling (None stays None: the provider default)."""
+    limit = max_output_tokens(model)
+    if requested is None or limit is None:
+        return requested
+    return min(requested, limit)
 
 
 class BudgetExhausted(RuntimeError):
@@ -113,7 +161,7 @@ class LLMClient:
             model=self.model,
             messages=messages,
             temperature=self.temperature,
-            max_tokens=max_tokens or self.max_tokens,
+            max_tokens=cap_output_tokens(self.model, max_tokens or self.max_tokens),
         )
         self.budget.record_usage(*_usage_tokens(response), role=self.role)
         return _message_text(response)

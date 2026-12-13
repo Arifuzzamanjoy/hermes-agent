@@ -98,6 +98,12 @@ more for it.
   and `openai/<model>` names.
 - **OpenRouter:** set `OPENROUTER_API_KEY` and use `openrouter/<provider>/<model>`
   names, e.g. `--optimizer-model openrouter/openai/gpt-4.1 --eval-model openrouter/openai/gpt-4.1-mini`.
+- **Output length:** some models reject a request whose `max_tokens` is above
+  their ceiling (Cohere `command-a` allows 8,192, `command-r` 4,000), so every
+  request is capped per model. Known ceilings are built in;
+  `EVOLUTION_MAX_OUTPUT_TOKENS` sets your own, either one number for every model
+  or `pattern=N` pairs matched against the model name, e.g.
+  `EVOLUTION_MAX_OUTPUT_TOKENS="cohere=8192,aion=16000"`.
 - **Budget:** every optimization-phase LLM call (agent, judge, critique,
   reflection, rewrite) counts toward `--max-llm-calls`; GEPA stops early enough
   to finish its last evaluation, and TextGrad returns the best skill so far
