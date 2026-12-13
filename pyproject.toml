@@ -16,6 +16,8 @@ keywords = ["llm", "optimization", "evolution", "dspy", "gepa", "hermes", "agent
 
 dependencies = [
     "dspy>=3.5.0",
+    # evolution.core.llm calls litellm directly; dspy 3.5 no longer installs it.
+    "litellm>=1.70",
     "openai>=1.0.0",
     "pyyaml>=6.0",
     "click>=8.0",
