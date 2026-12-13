@@ -1,5 +1,7 @@
 import subprocess
+import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -53,6 +55,18 @@ def test_environment_drops_secrets_and_blocks_proxies(tmp_path, monkeypatch):
     assert "OPENROUTER_API_KEY" not in env
     assert env["HOME"].startswith(str(tmp_path))
     assert env["HTTPS_PROXY"] == "http://127.0.0.1:9"
+
+
+def test_home_and_tmpdir_are_outside_the_repo_copy(repo):
+    # Test suites such as hermes-agent's fail when tmp_path or a home lands inside the checkout.
+    probe = f'{sys.executable} -c "import os, tempfile; print(os.environ[\'HOME\']); print(tempfile.gettempdir())"'
+    with Sandbox(repo) as box:
+        result = box.run(probe, timeout=60)
+        assert result.ok, result.tail()
+        root = str(box.root.resolve())
+        for line in result.stdout.split():
+            assert not str(Path(line).resolve()).startswith(root + os.sep)
+        assert not (box.root / ".sandbox-tmp").exists() and not (box.root / ".sandbox-home").exists()
 
 
 def test_commands_run_inside_the_copy_and_time_out(repo):

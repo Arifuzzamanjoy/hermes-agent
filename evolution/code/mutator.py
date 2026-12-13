@@ -60,6 +60,16 @@ def parse_edits(text: str) -> list[tuple[str, str]]:
     return [(search, replace) for search, replace in _EDIT.findall(text)]
 
 
+def _trim_blank_edges(block: str) -> str:
+    """Drop leading and trailing blank lines, keeping the block's final newline."""
+    lines = block.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines) + "\n" if lines else ""
+
+
 def apply_edits(source: str, edits: list[tuple[str, str]]) -> str:
     if not edits:
         raise EditError("the reply had no SEARCH/REPLACE edit")
@@ -68,6 +78,12 @@ def apply_edits(source: str, edits: list[tuple[str, str]]) -> str:
         if not search.strip():
             raise EditError(f"edit {i} has an empty SEARCH block")
         count = out.count(search)
+        if count == 0:
+            # Models often add or drop a blank line at the edge of a block; retry with
+            # blank edge lines trimmed from both sides (still needs exactly one match).
+            trimmed = _trim_blank_edges(search)
+            if trimmed.strip() and out.count(trimmed) == 1:
+                search, replace, count = trimmed, _trim_blank_edges(replace), 1
         if count != 1:
             raise EditError(f"edit {i}: SEARCH block matches {count} places, needs exactly 1")
         out = out.replace(search, replace, 1)

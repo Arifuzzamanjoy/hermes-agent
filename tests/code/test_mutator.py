@@ -30,6 +30,15 @@ def test_ambiguous_missing_and_empty_edits_fail():
         apply_edits(SRC, [])
 
 
+def test_blank_lines_at_the_edges_of_a_block_are_tolerated():
+    # A model quoting "return x + 1" plus a trailing blank line that is not in the file.
+    src = "def f(x):\n    y = x\n    return x + 1\n"
+    out = apply_edits(src, [("    y = x\n\n", "    y = x * 2\n\n")])
+    assert out == "def f(x):\n    y = x * 2\n    return x + 1\n"
+    with pytest.raises(EditError, match="places"):  # trimming never makes an ambiguous edit apply
+        apply_edits(SRC, [("    return x + 1\n\n\n\n", "    return x\n")])
+
+
 def test_prompt_carries_failures_and_notes():
     prompt = build_prompt("tools/x.py", SRC, [Failure("t::a", "objective", "assert 2 == 3")], ["tried y -> worse"])
     assert "tools/x.py" in prompt and "assert 2 == 3" in prompt and "tried y -> worse" in prompt

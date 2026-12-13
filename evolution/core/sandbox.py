@@ -10,7 +10,8 @@ checkout. A ``Sandbox`` is a fresh copy of the repo:
 - anything else is copied, skipping VCS, cache and virtualenv folders.
 
 Commands run in that copy with a minimal environment: no inherited API keys
-or tokens, ``HOME`` and ``TMPDIR`` inside the sandbox, and HTTP proxies
+or tokens, ``HOME`` and ``TMPDIR`` in the sandbox's scratch folder (beside the copy,
+not inside it), and HTTP proxies
 pointed at a closed local port so ordinary HTTP clients cannot reach the
 network (localhost still works). This is a guard against accidents, not a
 security boundary: evolved code runs with the user's permissions, so the
@@ -55,6 +56,11 @@ class RunResult:
 
 
 def sandbox_env(root: Path, extra: Optional[dict] = None, block_network: bool = True) -> dict:
+    """Minimal environment whose ``HOME`` and ``TMPDIR`` live under ``root``.
+
+    ``root`` should be a scratch folder, not the repo copy itself: test suites
+    (hermes-agent's among them) refuse temp dirs or homes inside the checkout.
+    """
     env = {k: os.environ[k] for k in _ENV_KEEP if k in os.environ}
     home, tmp = root / ".sandbox-home", root / ".sandbox-tmp"
     home.mkdir(exist_ok=True)
@@ -126,7 +132,7 @@ class Sandbox:
         label = command if shell else " ".join(command)
         start = time.time()
         proc = subprocess.Popen(command, shell=shell, cwd=str(self.path(cwd) if cwd else self.root),
-                                env=sandbox_env(self.root, self.extra_env, self.block_network),
+                                env=sandbox_env(self._tmp, self.extra_env, self.block_network),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 start_new_session=True)
         try:
